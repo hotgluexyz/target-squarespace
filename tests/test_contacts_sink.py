@@ -72,3 +72,13 @@ def test_recreating_a_deleted_contact_is_not_reported_as_an_update():
     sink, calls = _sink([], duplicate=False)
     result = sink.upsert_record({"_squarespace_id": "deleted", "primaryEmail": {"email": "ada@example.com"}}, {})
     assert result == ("created", True, {})
+
+
+def test_explicit_empty_name_is_sent_on_update():
+    sink, calls = _sink([{"contacts": [_contact("match", "ada@example.com")],
+                          "pagination": {"hasNextPage": False}}])
+    sink._config = {"unified_schema": True}
+    record = sink.preprocess_record({"email": "ada@example.com", "first_name": ""}, {})
+    sink.upsert_record(record, {})
+    assert calls[-1] == ("PATCH", "/contacts/match",
+                         {"firstName": "", "primaryEmail": {"email": "ada@example.com"}})

@@ -209,9 +209,9 @@ class ContactsSink(SquarespaceSink):
                     primary_email["acceptsMarketing"] = accepts_marketing
 
             payload = {}
-            if contact.first_name:
+            if contact.first_name is not None:
                 payload["firstName"] = contact.first_name
-            if contact.last_name:
+            if contact.last_name is not None:
                 payload["lastName"] = contact.last_name
 
             if primary_email:

@@ -15,6 +15,7 @@ class SquarespaceSink(HotglueSink):
     def _log_and_raise(self, exception_class, response):
         self.logger.info(f"Response code: {response.status_code}, info: {response.text}")
         error_message = response.text
+        subtype = None
         try:
             error = response.json()
         except ValueError:
@@ -22,11 +23,15 @@ class SquarespaceSink(HotglueSink):
         if isinstance(error, dict):
             error.pop("contextId", None)
             error_message = error.get("message") or json.dumps(error)
+            subtype = error.get("subtype")
         message = (
             f"{response.status_code} Client Error: "
             f"{response.reason} for path: {self.endpoint}"
         )
-        raise exception_class(f'Msg {message}, response "{error_message}"')
+        exception = exception_class(f'Msg {message}, response "{error_message}"')
+        # Kept off the message text; callers such as duplicate-contact handling read it.
+        exception.subtype = subtype
+        raise exception
 
     def validate_response(self, response: requests.Response) -> None:
         """Log client errors and exclude context IDs from the saved error."""

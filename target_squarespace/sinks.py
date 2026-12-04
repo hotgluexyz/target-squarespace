@@ -315,6 +315,7 @@ class ContactsSink(SquarespaceSink):
     def _is_duplicate_contact_error(error: Exception) -> bool:
         message = str(error)
         return (
-            "DUPLICATE_USER_CONFLICT" in message
+            getattr(error, "subtype", None) == "DUPLICATE_USER_CONFLICT"
+            or "DUPLICATE_USER_CONFLICT" in message
             or "email address already exists" in message.lower()
         )

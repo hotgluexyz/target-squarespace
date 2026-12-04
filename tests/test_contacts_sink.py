@@ -82,3 +82,26 @@ def test_explicit_empty_name_is_sent_on_update():
     sink.upsert_record(record, {})
     assert calls[-1] == ("PATCH", "/contacts/match",
                          {"firstName": "", "primaryEmail": {"email": "ada@example.com"}})
+
+
+def test_duplicate_identified_only_by_subtype_is_updated():
+    sink, calls = _sink([{"contacts": [_contact("match", "ada@example.com")],
+                          "pagination": {"hasNextPage": False}}])
+    sink.endpoint = "/contacts"
+    conflict = SimpleNamespace(
+        status_code=409, reason="Conflict", text="{}",
+        json=Mock(return_value={"type": "INVALID_REQUEST_ERROR",
+                                "subtype": "DUPLICATE_USER_CONFLICT", "message": "Conflict"}),
+    )
+    patch = sink.request_api
+
+    def request_api(method, endpoint=None, request_data=None, headers=None):
+        if method == "POST" and endpoint is None:
+            calls.append((method, endpoint, request_data))
+            sink.validate_response(conflict)
+        return patch(method, endpoint=endpoint, request_data=request_data, headers=headers)
+
+    sink.request_api = request_api
+    record = {"primaryEmail": {"email": "ada@example.com"}}
+    assert sink.upsert_record(dict(record), {}) == ("match", True, {"is_updated": True})
+    assert calls[-1] == ("PATCH", "/contacts/match", record)

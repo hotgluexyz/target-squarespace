@@ -166,6 +166,10 @@ class OrdersSink(SquarespaceSink):
             return id, True, state_updates
 
 
+# Applied on create only, so an update never clears names or replaces the locale.
+CONTACT_CREATE_DEFAULTS = {"firstName": "", "lastName": "", "locale": "en-US"}
+
+
 class ContactsSink(SquarespaceSink):
     """Squarespace Contacts sink."""
 
@@ -204,11 +208,11 @@ class ContactsSink(SquarespaceSink):
                 if accepts_marketing is not None:
                     primary_email["acceptsMarketing"] = accepts_marketing
 
-            payload = {
-                "firstName": contact.first_name or "",
-                "lastName": contact.last_name or "",
-                "locale": "en-US",
-            }
+            payload = {}
+            if contact.first_name:
+                payload["firstName"] = contact.first_name
+            if contact.last_name:
+                payload["lastName"] = contact.last_name
 
             if primary_email:
                 payload["primaryEmail"] = primary_email
@@ -258,6 +262,7 @@ class ContactsSink(SquarespaceSink):
         address_book = record.pop("_address_book", None)
 
         response = None
+        updated = False
         if squarespace_id:
             try:
                 response = self.request_api(
@@ -266,6 +271,7 @@ class ContactsSink(SquarespaceSink):
                     request_data=record,
                     headers={"Content-Type": "application/merge-patch+json"},
                 )
+                updated = True
             except FatalAPIError as e:
                 # The snapshot-resolved id may point to a contact that was deleted in Squarespace.
                 # In that case, recreate it via POST instead of failing the whole export.
@@ -277,7 +283,9 @@ class ContactsSink(SquarespaceSink):
 
         if response is None:
             try:
-                response = self.request_api("POST", request_data=record)
+                response = self.request_api(
+                    "POST", request_data={**CONTACT_CREATE_DEFAULTS, **record}
+                )
             except FatalAPIError as e:
                 if self._is_duplicate_contact_error(e):
                     email = (record.get("primaryEmail") or {}).get("email")
@@ -288,6 +296,7 @@ class ContactsSink(SquarespaceSink):
                         "PATCH", endpoint=f"/contacts/{squarespace_id}", request_data=record,
                         headers={"Content-Type": "application/merge-patch+json"},
                     )
+                    updated = True
                 else:
                     raise
 
@@ -300,7 +309,7 @@ class ContactsSink(SquarespaceSink):
                 request_data=address_book,
             )
 
-        return id, response.ok, {"is_updated": True} if squarespace_id else {}
+        return id, response.ok, {"is_updated": True} if updated else {}
 
     @staticmethod
     def _is_duplicate_contact_error(error: Exception) -> bool:

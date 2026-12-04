@@ -166,6 +166,10 @@ class OrdersSink(SquarespaceSink):
             return id, True, state_updates
 
 
+# Applied on create only, so an update never clears names or replaces the locale.
+CONTACT_CREATE_DEFAULTS = {"firstName": "", "lastName": "", "locale": "en-US"}
+
+
 class ContactsSink(SquarespaceSink):
     """Squarespace Contacts sink."""
 
@@ -204,11 +208,11 @@ class ContactsSink(SquarespaceSink):
                 if accepts_marketing is not None:
                     primary_email["acceptsMarketing"] = accepts_marketing
 
-            payload = {
-                "firstName": contact.first_name or "",
-                "lastName": contact.last_name or "",
-                "locale": "en-US",
-            }
+            payload = {}
+            if contact.first_name is not None:
+                payload["firstName"] = contact.first_name
+            if contact.last_name is not None:
+                payload["lastName"] = contact.last_name
 
             if primary_email:
                 payload["primaryEmail"] = primary_email
@@ -227,11 +231,38 @@ class ContactsSink(SquarespaceSink):
 
         return payload
 
+    def _find_contact_by_email(self, email: str):
+        matches = []
+        cursor = None
+        while True:
+            payload = {"searchString": email, "pageSize": 1000}
+            if cursor:
+                payload["cursor"] = cursor
+            page = self.request_api(
+                "POST", endpoint="/contacts/query", request_data=payload
+            ).json()
+            matches.extend(
+                contact["id"] for contact in page.get("contacts", [])
+                if (contact.get("primaryEmail", {}).get("email") or "").strip().casefold()
+                == email.strip().casefold()
+            )
+            pagination = page.get("pagination") or {}
+            if not pagination.get("hasNextPage"):
+                break
+            next_cursor = pagination.get("nextPageCursor")
+            if not next_cursor or next_cursor == cursor:
+                raise FatalAPIError("Invalid Squarespace contact query pagination")
+            cursor = next_cursor
+        if len(matches) != 1:
+            raise FatalAPIError("Duplicate contact could not be matched uniquely by email")
+        return matches[0]
+
     def upsert_record(self, record: dict, context: dict) -> None:
         squarespace_id = record.pop("_squarespace_id", None)
         address_book = record.pop("_address_book", None)
 
         response = None
+        updated = False
         if squarespace_id:
             try:
                 response = self.request_api(
@@ -240,6 +271,7 @@ class ContactsSink(SquarespaceSink):
                     request_data=record,
                     headers={"Content-Type": "application/merge-patch+json"},
                 )
+                updated = True
             except FatalAPIError as e:
                 # The snapshot-resolved id may point to a contact that was deleted in Squarespace.
                 # In that case, recreate it via POST instead of failing the whole export.
@@ -251,17 +283,22 @@ class ContactsSink(SquarespaceSink):
 
         if response is None:
             try:
-                response = self.request_api("POST", request_data=record)
+                response = self.request_api(
+                    "POST", request_data={**CONTACT_CREATE_DEFAULTS, **record}
+                )
             except FatalAPIError as e:
                 if self._is_duplicate_contact_error(e):
                     email = (record.get("primaryEmail") or {}).get("email")
-                    self.logger.info(
-                        f"Contact already exists in Squarespace"
-                        + (f" with email {email}" if email else "")
-                        + "; marking as existing."
+                    if not email:
+                        raise
+                    squarespace_id = self._find_contact_by_email(email)
+                    response = self.request_api(
+                        "PATCH", endpoint=f"/contacts/{squarespace_id}", request_data=record,
+                        headers={"Content-Type": "application/merge-patch+json"},
                     )
-                    return None, True, {"existing": True}
-                raise
+                    updated = True
+                else:
+                    raise
 
         id = response.json().get("contact", {}).get("id")
 
@@ -272,12 +309,13 @@ class ContactsSink(SquarespaceSink):
                 request_data=address_book,
             )
 
-        return id, response.ok, dict()
+        return id, response.ok, {"is_updated": True} if updated else {}
 
     @staticmethod
     def _is_duplicate_contact_error(error: Exception) -> bool:
         message = str(error)
         return (
-            "DUPLICATE_USER_CONFLICT" in message
+            getattr(error, "subtype", None) == "DUPLICATE_USER_CONFLICT"
+            or "DUPLICATE_USER_CONFLICT" in message
             or "email address already exists" in message.lower()
         )
